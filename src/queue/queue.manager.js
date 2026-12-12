@@ -9,6 +9,8 @@ class QueueManager extends EventEmitter {
     this.windowMinutes = options.windowMinutes || config.queue.groupingWindowMinutes;
     this.maxOrdersPerRoute = options.maxOrdersPerRoute || config.queue.maxOrdersPerRoute;
     this.checkIntervalMs = options.checkIntervalMs || 15000; // Avalia a cada 15 segundos
+    // Teto por avaliação: se a API travar, o ciclo segue em vez de ficar parado para sempre
+    this.evaluationTimeoutMs = options.evaluationTimeoutMs || 90000;
     this.timer = null;
     this.isRunning = false;
     this.isEvaluating = false;
@@ -32,17 +34,38 @@ class QueueManager extends EventEmitter {
   _scheduleNextCheck() {
     if (!this.isRunning) return;
     this.timer = setTimeout(async () => {
-      // Enquanto avalia, pode estar travando pedidos (PROCESSING): o auto-update não reinicia o app nesse meio
-      this.isEvaluating = true;
       try {
-        await this.evaluateQueue();
-      } catch (err) {
-        console.error('[QueueManager] Erro ao avaliar fila:', err);
+        await this.runEvaluation();
       } finally {
-        this.isEvaluating = false;
         this._scheduleNextCheck();
       }
     }, this.checkIntervalMs);
+  }
+
+  /**
+   * Avalia a fila uma vez por vez, com tempo máximo. Devolve true se avaliou, false se pulou ou falhou.
+   * Enquanto avalia, pode estar travando pedidos (PROCESSING): o auto-update não reinicia o app nesse meio.
+   */
+  async runEvaluation() {
+    if (this.isEvaluating) return false;
+    this.isEvaluating = true;
+    let timeoutHandle = null;
+    try {
+      const timeout = new Promise((_, reject) => {
+        timeoutHandle = setTimeout(
+          () => reject(new Error(`Avaliação da fila passou de ${this.evaluationTimeoutMs}ms`)),
+          this.evaluationTimeoutMs
+        );
+      });
+      await Promise.race([this.evaluateQueue(), timeout]);
+      return true;
+    } catch (err) {
+      console.error('[QueueManager] Erro ao avaliar fila:', err.message || err);
+      return false;
+    } finally {
+      if (timeoutHandle) clearTimeout(timeoutHandle);
+      this.isEvaluating = false;
+    }
   }
 
   async addOrder(order) {
@@ -60,7 +83,7 @@ class QueueManager extends EventEmitter {
     const waiting = await this.repository.getWaitingOrders();
     if (waiting.length >= this.maxOrdersPerRoute) {
       console.log(`[QueueManager] Limite de capacidade atingido (${waiting.length} pedidos). Antecipando processamento...`);
-      setImmediate(() => this.evaluateQueue());
+      setImmediate(() => this.runEvaluation());
     }
 
     return item;

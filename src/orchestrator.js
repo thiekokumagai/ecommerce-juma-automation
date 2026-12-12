@@ -20,6 +20,7 @@ class AutomationOrchestrator extends EventEmitter {
 
     this.pollTimer = null;
     this.isRunning = false;
+    this.isPolling = false;
     this.activeBatches = 0;
   }
 
@@ -90,14 +91,49 @@ class AutomationOrchestrator extends EventEmitter {
 
   async pollConfirmedOrders() {
     if (!config.api.email) return;
+    // Um polling por vez: se a API demorar, o próximo não empilha em cima
+    if (this.isPolling) return;
+    this.isPolling = true;
 
-    const data = await this.apiClient.getConfirmedOrders(1, 50);
-    // Suporta resposta tanto no formato { data: [...] } quanto { items: [...] } ou array direto
-    const confirmedOrders = data.data || data.items || data.orders || (Array.isArray(data) ? data : []);
+    try {
+      const data = await this.apiClient.getConfirmedOrders(1, 50);
+      // Suporta resposta tanto no formato { data: [...] } quanto { items: [...] } ou array direto
+      const confirmedOrders = data.data || data.items || data.orders || (Array.isArray(data) ? data : []);
 
-    for (const order of confirmedOrders) {
-      await this.queueManager.addOrder(order);
+      for (const order of confirmedOrders) {
+        await this.queueManager.addOrder(order);
+      }
+    } finally {
+      this.isPolling = false;
     }
+  }
+
+  /**
+   * Antes de pedir no Juma, confere na API se o pedido ainda está CONFIRMED.
+   * Já despachado/cancelado à mão: tira da fila e não pede. Se a API falhar, mantém o pedido.
+   */
+  async _filterStillConfirmed(orders) {
+    const stillConfirmed = [];
+    for (const order of orders) {
+      const orderRef = `#${order.orderNumber || order.id}`;
+      try {
+        const details = await this.apiClient.getOrderDetails(order.id);
+        const current = details && (details.status || (details.data && details.data.status));
+        if (current && current !== 'CONFIRMED') {
+          console.log(`[Orchestrator] Pedido ${orderRef} está ${current} na Pod & Mais. Não será pedido no Juma.`);
+          try {
+            await this.queueRepo.markAsRemoved(order.id, `Status ${current} antes de pedir no Juma`);
+          } catch (err) {
+            console.warn(`[Orchestrator] Não consegui tirar ${orderRef} da fila: ${err.message}`);
+          }
+          continue;
+        }
+      } catch (err) {
+        console.warn(`[Orchestrator] Não consegui conferir o status de ${orderRef} (${err.message}). Segue para o Juma.`);
+      }
+      stillConfirmed.push(order);
+    }
+    return stillConfirmed;
   }
 
   async processBatch(orders) {
@@ -109,8 +145,12 @@ class AutomationOrchestrator extends EventEmitter {
     }
   }
 
-  async _processBatch(orders) {
-    if (!orders || orders.length === 0) return;
+  async _processBatch(batchOrders) {
+    if (!batchOrders || batchOrders.length === 0) return;
+
+    const canCheckStatus = Boolean(this.apiClient && typeof this.apiClient.getOrderDetails === 'function');
+    const orders = canCheckStatus ? await this._filterStillConfirmed(batchOrders) : batchOrders;
+    if (orders.length === 0) return;
 
     const orderNumbersStr = orders.map(o => `#${o.orderNumber || o.id}`).join(', ');
     console.log(`\n[Orchestrator] Despachando lote com ${orders.length} pedido(s) em rota: ${orderNumbersStr}...`);
@@ -126,8 +166,13 @@ class AutomationOrchestrator extends EventEmitter {
       // 2. Para cada pedido da rota confirmada, atualizar fila e status na API
       for (const order of orders) {
         const orderRef = `#${order.orderNumber || order.id}`;
-        await this.queueRepo.markAsRegistered(order.id, result.jumaDeliveryId);
-        console.log(`[Orchestrator] ✅ Pedido ${orderRef} registrado na fila (Rota: ${result.jumaDeliveryId}).`);
+        // Rota já criada no Juma: falha aqui não pode virar "falhou" (senão pediria de novo). Fica PROCESSING.
+        try {
+          await this.queueRepo.markAsRegistered(order.id, result.jumaDeliveryId);
+          console.log(`[Orchestrator] ✅ Pedido ${orderRef} registrado na fila (Rota: ${result.jumaDeliveryId}).`);
+        } catch (queueErr) {
+          console.error(`[Orchestrator] ⚠️ Rota criada no Juma, mas falhou ao marcar ${orderRef} como registrado na fila: ${queueErr.message}`);
+        }
 
         try {
           if (this.apiClient && !result.dryRun) {
@@ -154,10 +199,15 @@ class AutomationOrchestrator extends EventEmitter {
     } catch (err) {
       console.error(`[Orchestrator] ❌ Falha ao processar rota de pedidos (${orderNumbersStr}): ${err.message}`);
       for (const order of orders) {
-        if (err instanceof ReconciliationNeededError) {
-          await this.queueRepo.markForReconciliation(order.id, err.message);
-        } else {
-          await this.queueRepo.markAsFailed(order.id, err.message);
+        try {
+          if (err instanceof ReconciliationNeededError) {
+            await this.queueRepo.markForReconciliation(order.id, err.message);
+          } else {
+            await this.queueRepo.markAsFailed(order.id, err.message);
+          }
+        } catch (queueErr) {
+          // Fica PROCESSING: não é pedido de novo sozinho
+          console.error(`[Orchestrator] ⚠️ Não consegui atualizar a fila de #${order.orderNumber || order.id}: ${queueErr.message}`);
         }
       }
 

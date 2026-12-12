@@ -59,8 +59,10 @@ module.exports = {
     maxBearingDiffDegrees: parseFloat(process.env.MAX_BEARING_DIFF_DEGREES || '45'),
   },
 
-  // Banco de Dados PostgreSQL
-  database: {
-    url: process.env.DATABASE_URL || '',
-  }
+  // Fila do Juma via API Pod & Mais (rotas /api/juma/queue). O app não acessa o banco.
+  queueApi: {
+    key: (process.env.JUMA_QUEUE_API_KEY || '').trim(),
+    timeoutMs: parseInt(process.env.JUMA_QUEUE_API_TIMEOUT_MS || '10000', 10),
+    retries: parseInt(process.env.JUMA_QUEUE_API_RETRIES || '2', 10),
+  },
 };

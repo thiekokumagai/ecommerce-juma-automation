@@ -1,20 +1,5 @@
-const { Pool } = require('pg');
-const config = require('../src/config');
-
-async function clearQueue() {
-  const pool = new Pool({
-    connectionString: config.database.url,
-    ssl: config.database.url && !config.database.url.includes('localhost') ? { rejectUnauthorized: false } : false,
-  });
-
-  try {
-    const res = await pool.query('DELETE FROM delivery_queue RETURNING *;');
-    console.log(`\n🧹 [SUCESSO] ${res.rowCount} pedido(s) removidos da fila. A fila está limpa para novos testes!`);
-  } catch (err) {
-    console.error('Erro ao limpar fila:', err.message);
-  } finally {
-    await pool.end();
-  }
-}
-
-clearQueue();
+// O app não acessa mais o banco: a fila fica na API Pod & Mais (rotas /api/juma/queue).
+// Apagar registros da fila não tem rota na API de propósito. Faça direto no banco, por quem tem acesso.
+console.error('Este script foi desativado: o app não tem mais acesso ao banco.');
+console.error('Para ver a fila use: npm run queue:list [STATUS]');
+process.exitCode = 1;

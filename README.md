@@ -64,8 +64,8 @@ DRY_RUN=false
 # Google Routes API
 GOOGLE_ROUTES_API_KEY=sua_chave_aqui
 
-# Banco de Dados (PostgreSQL)
-DATABASE_URL=postgresql://usuario:senha@localhost:5432/podemais_automation
+# Fila via API Pod & Mais (o app não acessa o banco; mesma chave JUMA_QUEUE_API_KEY da ecommerce-api)
+JUMA_QUEUE_API_KEY=
 ```
 
 ---
@@ -131,4 +131,4 @@ O projeto conta com `Dockerfile` oficial baseado na imagem `mcr.microsoft.com/pl
 1. Conecte o repositório ao seu projeto no [Railway](https://railway.app/).
 2. Adicione as variáveis de ambiente no dashboard do Railway.
 3. Certifique-se de configurar `JUMA_HEADLESS=true`.
-4. Configure a variável `DATABASE_URL` conectando ao serviço PostgreSQL do Railway.
+4. Configure `JUMA_QUEUE_API_KEY` com o mesmo valor configurado na ecommerce-api (a fila fica na API, rotas `/api/juma/queue`).
