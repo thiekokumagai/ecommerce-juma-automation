@@ -1,6 +1,9 @@
 // Auto-update silencioso: baixa sozinho e, com a versão pronta, instala e reabre o app
 // assim que ele estiver ocioso (isBusy() === false). Nenhuma caixa modal: só log e aviso na bandeja.
 const RETRY_INSTALL_MS = 30 * 1000;
+// Teto para fechar a automação e o navegador antes de instalar. Passou disso, instala assim
+// mesmo (beforeInstall já encerra o navegador à força) em vez de ficar parado para sempre.
+const BEFORE_INSTALL_TIMEOUT_MS = 45 * 1000;
 
 function createAutoUpdate({
   autoUpdater,
@@ -11,6 +14,8 @@ function createAutoUpdate({
   log = console,
   retryMs = RETRY_INSTALL_MS,
   setTimeoutFn = setTimeout,
+  clearTimeoutFn = clearTimeout,
+  beforeInstallTimeoutMs = BEFORE_INSTALL_TIMEOUT_MS,
 }) {
   let isChecking = false;
   let isManual = false;
@@ -34,10 +39,18 @@ function createAutoUpdate({
       return;
     }
     installing = true;
+    let timer = null;
     try {
-      await beforeInstall();
+      const prepared = Promise.resolve().then(() => beforeInstall());
+      const timedOut = new Promise((resolve) => {
+        timer = setTimeoutFn(() => resolve('timeout'), beforeInstallTimeoutMs);
+      });
+      const outcome = await Promise.race([prepared.then(() => 'ok'), timedOut]);
+      if (outcome === 'timeout') log.error('[update] Preparação da instalação demorou demais; instalando assim mesmo.');
     } catch (err) {
       log.error('[update] Falha ao preparar a instalação:', err && err.message ? err.message : err);
+    } finally {
+      if (timer) clearTimeoutFn(timer);
     }
     log.log(`[update] Instalando v${downloadedVersion} e reiniciando.`);
     notify('Atualizando', `Instalando a versão v${downloadedVersion}. O app volta sozinho em instantes.`);

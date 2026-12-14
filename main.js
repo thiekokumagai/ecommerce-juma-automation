@@ -5,6 +5,7 @@ const fs = require('fs');
 require('dotenv').config({ path: path.join(__dirname, '.env') });
 const AutomationOrchestrator = require('./src/orchestrator');
 const { createAutoUpdate } = require('./auto-update');
+const { killMarkedBrowsers, settleWithin } = require('./src/utils/browser-cleanup');
 
 let tray = null;
 let orchestrator = null;
@@ -27,6 +28,14 @@ if (app && typeof app.getPath === 'function') {
       fs.copyFileSync(localSessionFile, userDataSessionFile);
     }
   } catch (copyErr) {}
+}
+
+// Não trabalhar "de dentro" da pasta instalada: o instalador reabre o app com a pasta de
+// trabalho nela, e o Chrome da automação herdava isso, prendendo a pasta na próxima atualização.
+if (app && app.isPackaged) {
+  try {
+    process.chdir(app.getPath('userData'));
+  } catch (chdirErr) {}
 }
 
 // Permitir reprodução de áudio sem exigir clique na janela
@@ -204,9 +213,7 @@ function updateTray() {
     {
       label: 'Sair',
       click: async () => {
-        if (orchestrator) {
-          await orchestrator.stop().catch(() => {});
-        }
+        await shutdown();
         app.isQuiting = true;
         app.quit();
       },
@@ -328,11 +335,40 @@ function notifyTray(title, content) {
 
 let autoUpdate = null;
 
+// Encerramento único (Sair, atualização ou fim de sessão do Windows): para a automação,
+// fecha o navegador do Juma (à força se não responder) e a janela de som.
+// Sem isso, um Chrome órfão ou o app ainda fechando prendiam arquivos da pasta instalada e o
+// instalador falhava com "Falha ao desinstalar os arquivos do aplicativo antigo".
+const SHUTDOWN_STOP_TIMEOUT_MS = 20 * 1000;
+let shutdownPromise = null;
+let shutdownDone = false;
+
+function shutdown() {
+  if (!shutdownPromise) {
+    shutdownPromise = (async () => {
+      if (orchestrator) {
+        const stopped = await settleWithin(orchestrator.stop(), SHUTDOWN_STOP_TIMEOUT_MS);
+        if (!stopped) console.error('[Electron] A automação não parou a tempo; fechando o navegador à força.');
+      }
+      await killMarkedBrowsers();
+      try {
+        if (audioPlayerWindow && !audioPlayerWindow.isDestroyed()) audioPlayerWindow.destroy();
+      } catch (e) {}
+      audioPlayerWindow = null;
+      shutdownDone = true;
+    })();
+  }
+  return shutdownPromise;
+}
+
 function checkForUpdates(manual = false) {
   if (autoUpdate) autoUpdate.check(manual);
 }
 
 app.whenReady().then(async () => {
+  if (!gotTheLock) return;
+  // Navegador da automação que ficou aberto de uma execução anterior encerrada à força
+  await killMarkedBrowsers();
   initAudioPlayer();
   const icon = getAppIcon();
   tray = new Tray(icon);
@@ -349,14 +385,23 @@ app.whenReady().then(async () => {
     app,
     // Só reinicia sem lote em cadastro no Juma e sem a fila travando pedidos
     isBusy: () => Boolean(orchestrator && orchestrator.isBusy()),
-    // Para a automação antes de instalar (antes era feito depois do clique em "Reiniciar e atualizar")
-    beforeInstall: async () => {
-      if (orchestrator) await orchestrator.stop().catch(() => {});
-    },
+    // Fecha a automação, o navegador e a janela de som antes de instalar
+    beforeInstall: () => shutdown(),
     notify: notifyTray,
   });
   setTimeout(() => checkForUpdates(false), 10000);
   setInterval(() => checkForUpdates(false), UPDATE_CHECK_INTERVAL_MS);
+});
+
+// Qualquer saída que não passou pelo shutdown (ex.: fim de sessão do Windows) fecha tudo antes
+app.on('before-quit', (e) => {
+  // Segunda instância saindo: não mexe no navegador da instância que está rodando
+  if (!gotTheLock || shutdownDone) return;
+  e.preventDefault();
+  shutdown().finally(() => {
+    app.isQuiting = true;
+    app.quit();
+  });
 });
 
 app.on('window-all-closed', (e) => {

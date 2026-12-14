@@ -3,6 +3,7 @@ const fs = require('fs');
 const path = require('path');
 const config = require('../config');
 const { normalizeAddress, formatAddressForSearch } = require('../utils/address-formatter');
+const { BROWSER_MARKER, killMarkedBrowsers, settleWithin } = require('../utils/browser-cleanup');
 
 class ReconciliationNeededError extends Error {
   constructor(message, orderId) {
@@ -23,6 +24,8 @@ class JumaService {
     this.browser = null;
     this.context = null;
     this.launching = null;
+    this.closeTimeoutMs = options.closeTimeoutMs || 5000;
+    this.killBrowsers = options.killBrowsers || killMarkedBrowsers;
   }
 
   /** Uma abertura por vez: duas chamadas juntas abriam dois navegadores e uma perdia o contexto. */
@@ -49,6 +52,7 @@ class JumaService {
         '--no-first-run',
         '--no-default-browser-check',
         '--disable-blink-features=AutomationControlled',
+        BROWSER_MARKER,
       ];
 
       // Se estiver em modo com janela visível, posiciona fora da área de visão para não roubar foco
@@ -100,14 +104,29 @@ class JumaService {
     }
   }
 
+  /**
+   * Fecha o navegador sem travar: espera no máximo closeTimeoutMs por etapa e, se ele não
+   * responder, encerra o processo à força. Um Chrome esquecido aberto prende arquivos e
+   * impede a atualização de substituir o app.
+   */
   async close() {
-    if (this.context) {
-      await this.context.close().catch(() => {});
-      this.context = null;
+    let clean = true;
+    if (this.launching) {
+      clean = (await settleWithin(this.launching, this.closeTimeoutMs * 2)) && clean;
     }
-    if (this.browser) {
-      await this.browser.close().catch(() => {});
-      this.browser = null;
+    const context = this.context;
+    const browser = this.browser;
+    this.context = null;
+    this.browser = null;
+    if (context) {
+      clean = (await settleWithin(context.close(), this.closeTimeoutMs)) && clean;
+    }
+    if (browser) {
+      clean = (await settleWithin(browser.close(), this.closeTimeoutMs)) && clean;
+    }
+    if (!clean) {
+      console.warn('[JumaService] Navegador não fechou a tempo; encerrando o processo à força.');
+      await this.killBrowsers();
     }
   }
 
