@@ -11,6 +11,8 @@ class QueueManager extends EventEmitter {
     this.checkIntervalMs = options.checkIntervalMs || 15000; // Avalia a cada 15 segundos
     // Teto por avaliação: se a API travar, o ciclo segue em vez de ficar parado para sempre
     this.evaluationTimeoutMs = options.evaluationTimeoutMs || 90000;
+    // Pedido FAILED (fila em memória) volta para a fila depois disso, se ainda estiver CONFIRMED
+    this.failedRetryCooldownMs = options.failedRetryCooldownMs !== undefined ? options.failedRetryCooldownMs : 15 * 60 * 1000;
     this.timer = null;
     this.isRunning = false;
     this.isEvaluating = false;
@@ -70,6 +72,14 @@ class QueueManager extends EventEmitter {
 
   async addOrder(order) {
     const existing = await this.repository.findByOrderId(order.id);
+    if (existing && existing.status === 'FAILED' && typeof this.repository.requeueFailed === 'function') {
+      const requeued = await this.repository.requeueFailed(order, this.windowMinutes, this.failedRetryCooldownMs);
+      if (requeued) {
+        console.log(`[QueueManager] Pedido #${order.orderNumber || order.id} tinha falhado e segue CONFIRMED. Voltou para a fila.`);
+        this.emit('order.enqueued', requeued);
+        return requeued;
+      }
+    }
     if (existing) {
       console.log(`[QueueManager] Pedido #${order.orderNumber || order.id} já existe na fila (status: ${existing.status}). Ignorando.`);
       return existing;

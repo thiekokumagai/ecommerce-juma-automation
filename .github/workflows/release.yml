@@ -47,12 +47,14 @@ jobs:
       - name: Gerar .env para o build
         shell: pwsh
         env:
-          DATABASE_URL: ${{ vars.DATABASE_URL || secrets.DATABASE_URL }}
           GOOGLE_ROUTES_API_KEY: ${{ vars.GOOGLE_ROUTES_API_KEY || secrets.GOOGLE_ROUTES_API_KEY }}
           GROUP_BY_BEARING_ONLY: ${{ vars.GROUP_BY_BEARING_ONLY || secrets.GROUP_BY_BEARING_ONLY }}
           JUMA_HEADLESS: ${{ vars.JUMA_HEADLESS || secrets.JUMA_HEADLESS }}
           JUMA_LOGIN: ${{ vars.JUMA_LOGIN || secrets.JUMA_LOGIN }}
           JUMA_PASSWORD: ${{ vars.JUMA_PASSWORD || secrets.JUMA_PASSWORD }}
+          JUMA_QUEUE_API_KEY: ${{ secrets.JUMA_QUEUE_API_KEY }}
+          JUMA_QUEUE_API_TIMEOUT_MS: ${{ vars.JUMA_QUEUE_API_TIMEOUT_MS || secrets.JUMA_QUEUE_API_TIMEOUT_MS }}
+          JUMA_QUEUE_API_RETRIES: ${{ vars.JUMA_QUEUE_API_RETRIES || secrets.JUMA_QUEUE_API_RETRIES }}
           MAX_BEARING_DIFF_DEGREES: ${{ vars.MAX_BEARING_DIFF_DEGREES || secrets.MAX_BEARING_DIFF_DEGREES }}
           MAX_DETOUR_MINUTES: ${{ vars.MAX_DETOUR_MINUTES || secrets.MAX_DETOUR_MINUTES }}
           PODEMAIS_API_EMAIL: ${{ vars.PODEMAIS_API_EMAIL || secrets.PODEMAIS_API_EMAIL }}
@@ -77,8 +79,10 @@ jobs:
             'STORE_ORIGIN_ADDRESS',
             'GOOGLE_ROUTES_API_KEY',
             'MAX_BEARING_DIFF_DEGREES',
-            'DATABASE_URL',
-            'GROUP_BY_BEARING_ONLY'
+            'GROUP_BY_BEARING_ONLY',
+            'JUMA_QUEUE_API_KEY',
+            'JUMA_QUEUE_API_TIMEOUT_MS',
+            'JUMA_QUEUE_API_RETRIES'
           )
           $lines = @()
           foreach ($k in $keys) {

@@ -102,6 +102,9 @@ describe('orchestrator.isBusy (sinal usado pelo auto-update)', () => {
     expect(orchestrator.isBusy()).toBe(false);
     const running = orchestrator.processBatch([{ id: 'a', orderNumber: 1 }]);
     expect(orchestrator.isBusy()).toBe(true);
+    // Lotes rodam em fila: o cadastro começa no próximo tick
+    while (!release) await new Promise((r) => setImmediate(r));
+    expect(orchestrator.isBusy()).toBe(true);
     release({ jumaDeliveryId: 'J1', dryRun: true });
     await running;
     expect(orchestrator.isBusy()).toBe(false);

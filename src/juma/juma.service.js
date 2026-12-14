@@ -22,9 +22,20 @@ class JumaService {
     this.dryRun = options.dryRun !== undefined ? options.dryRun : config.queue.dryRun;
     this.browser = null;
     this.context = null;
+    this.launching = null;
   }
 
+  /** Uma abertura por vez: duas chamadas juntas abriam dois navegadores e uma perdia o contexto. */
   async launch() {
+    if (!this.launching) {
+      this.launching = this._launch().finally(() => {
+        this.launching = null;
+      });
+    }
+    return this.launching;
+  }
+
+  async _launch() {
     // Se o browser foi fechado inesperadamente ou está desconectado, limpa referências
     if (this.browser && !this.browser.isConnected()) {
       this.browser = null;

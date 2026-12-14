@@ -128,6 +128,29 @@ class QueueRepository {
     return record;
   }
 
+  /**
+   * Fila em memória: pedido que falhou 3x antes de chegar no Juma e segue CONFIRMED volta para a fila
+   * depois do intervalo, em vez de ficar travado até reiniciar o app. Na API não faz nada (null).
+   */
+  async requeueFailed(order, windowMinutes = 20, cooldownMs = 15 * 60 * 1000) {
+    if (!this.isInMemory) return null;
+    const item = this.memoryItems.get(order.id);
+    if (!item || item.status !== 'FAILED') return null;
+    if (Date.now() - new Date(item.updated_at).getTime() < cooldownMs) return null;
+    const now = new Date();
+    const windowClosesAt = new Date(now.getTime() + windowMinutes * 60 * 1000);
+    Object.assign(item, {
+      status: 'WAITING_WINDOW',
+      batch_id: null,
+      attempts: 0,
+      payload: order,
+      scheduled_for: windowClosesAt,
+      window_closes_at: windowClosesAt,
+      updated_at: now,
+    });
+    return item;
+  }
+
   async findByOrderId(orderId) {
     if (!this.isInMemory) {
       const res = await this._request('get', `/orders/${encodeURIComponent(orderId)}`);

@@ -301,3 +301,75 @@ describe('Orquestrador confere status antes de pedir no Juma', () => {
     expect((await repo.findByOrderId('a')).status).toBe('PROCESSING');
   });
 });
+
+describe('Lotes em sequência e retomada de FAILED', () => {
+  beforeEach(silence);
+  afterEach(() => jest.restoreAllMocks());
+
+  test('duas rotas no mesmo ciclo: Juma recebe uma de cada vez', async () => {
+    const repo = new QueueRepository({ inMemory: true });
+    let running = 0;
+    let maxRunning = 0;
+    const jumaService = {
+      registerRouteBatch: jest.fn(async () => {
+        running += 1;
+        maxRunning = Math.max(maxRunning, running);
+        await new Promise((r) => setTimeout(r, 20));
+        running -= 1;
+        return { jumaDeliveryId: 'J' };
+      }),
+      close: jest.fn(),
+    };
+    const orch = new AutomationOrchestrator({
+      apiClient: { updateOrderStatus: jest.fn().mockResolvedValue({}) },
+      jumaService, queueRepo: repo, socketClient: { connect() {}, disconnect() {} }, routeOptimizer: {},
+    });
+    await Promise.all([orch.processBatch([{ id: 'a' }]), orch.processBatch([{ id: 'b' }])]);
+    expect(jumaService.registerRouteBatch).toHaveBeenCalledTimes(2);
+    expect(maxRunning).toBe(1);
+    expect(orch.activeBatches).toBe(0);
+  });
+
+  test('lote que falha não trava o próximo', async () => {
+    const repo = new QueueRepository({ inMemory: true });
+    const jumaService = {
+      registerRouteBatch: jest.fn()
+        .mockRejectedValueOnce(new Error('Juma caiu'))
+        .mockResolvedValueOnce({ jumaDeliveryId: 'J2' }),
+      close: jest.fn(),
+    };
+    const orch = new AutomationOrchestrator({
+      apiClient: { updateOrderStatus: jest.fn().mockResolvedValue({}) },
+      jumaService, queueRepo: repo, socketClient: { connect() {}, disconnect() {} }, routeOptimizer: {},
+    });
+    await repo.enqueue({ id: 'b' }, 0);
+    await Promise.all([orch.processBatch([{ id: 'a' }]), orch.processBatch([{ id: 'b' }])]);
+    expect((await repo.findByOrderId('b')).status).toBe('REGISTERED');
+  });
+
+  test('FAILED em memória volta para a fila depois do intervalo se ainda vier CONFIRMED', async () => {
+    const repo = new QueueRepository({ inMemory: true });
+    const manager = new QueueManager(repo, null, { windowMinutes: 0, failedRetryCooldownMs: 1000 });
+    await manager.addOrder({ id: 'x', orderNumber: 9 });
+    for (let i = 0; i < 3; i += 1) await repo.markAsFailed('x', 'erro');
+    expect((await repo.findByOrderId('x')).status).toBe('FAILED');
+
+    await manager.addOrder({ id: 'x', orderNumber: 9 }); // cedo demais
+    expect((await repo.findByOrderId('x')).status).toBe('FAILED');
+
+    (await repo.findByOrderId('x')).updated_at = new Date(Date.now() - 2000);
+    await manager.addOrder({ id: 'x', orderNumber: 9 });
+    const item = await repo.findByOrderId('x');
+    expect(item.status).toBe('WAITING_WINDOW');
+    expect(item.attempts).toBe(0);
+  });
+
+  test('REGISTERED nunca volta para a fila', async () => {
+    const repo = new QueueRepository({ inMemory: true });
+    const manager = new QueueManager(repo, null, { windowMinutes: 0, failedRetryCooldownMs: 0 });
+    await manager.addOrder({ id: 'y' });
+    await repo.markAsRegistered('y', 'J');
+    await manager.addOrder({ id: 'y' });
+    expect((await repo.findByOrderId('y')).status).toBe('REGISTERED');
+  });
+});

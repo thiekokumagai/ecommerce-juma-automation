@@ -22,6 +22,7 @@ class AutomationOrchestrator extends EventEmitter {
     this.isRunning = false;
     this.isPolling = false;
     this.activeBatches = 0;
+    this.batchChain = Promise.resolve();
   }
 
   /** Ocupado = lote sendo cadastrado no Juma ou fila travando pedidos. O auto-update espera isso acabar. */
@@ -136,10 +137,17 @@ class AutomationOrchestrator extends EventEmitter {
     return stillConfirmed;
   }
 
+  /**
+   * Um lote por vez. A fila pode soltar várias rotas no mesmo ciclo (rumos diferentes, cartão x pix);
+   * em paralelo elas brigavam pelo mesmo navegador/sessão do Juma e uma delas não era pedida.
+   */
   async processBatch(orders) {
     this.activeBatches += 1;
+    const run = this.batchChain.then(() => this._processBatch(orders));
+    // A fila segue mesmo se um lote falhar
+    this.batchChain = run.catch(() => {});
     try {
-      return await this._processBatch(orders);
+      return await run;
     } finally {
       this.activeBatches -= 1;
     }
