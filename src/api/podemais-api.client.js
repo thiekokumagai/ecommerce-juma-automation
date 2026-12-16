@@ -13,8 +13,7 @@ class PodEMaisApiClient {
     this.password = customConfig.password || config.api.password;
     this.accessToken = null;
     this.refreshToken = null;
-    this.isRefreshing = false;
-    this.refreshSubscribers = [];
+    this.refreshPromise = null;
 
     this.http = axios.create({
       baseURL: this.baseUrl,
@@ -36,51 +35,46 @@ class PodEMaisApiClient {
       return reqConfig;
     });
 
+    // Token vencido (15 min na API): renova uma vez e repete a chamada.
+    // Antes, quem disparava a renovação só se inscrevia depois de os inscritos serem avisados e ficava
+    // pendurado até a renovação seguinte (~15 min): lotes do Juma esperavam esse tempo para sair.
     this.http.interceptors.response.use(
       (response) => response,
       async (error) => {
         const originalRequest = error.config;
         if (
-          error.response &&
-          error.response.status === 401 &&
-          !originalRequest._retry &&
-          !originalRequest.url.includes('/auth/login')
+          !error.response ||
+          error.response.status !== 401 ||
+          !originalRequest ||
+          originalRequest._retry ||
+          (originalRequest.url || '').includes('/auth/')
         ) {
-          originalRequest._retry = true;
-
-          if (!this.isRefreshing) {
-            this.isRefreshing = true;
-            try {
-              const newTokens = await this.refreshTokens();
-              this.isRefreshing = false;
-              this._onTokenRefreshed(newTokens.accessToken);
-            } catch (refreshErr) {
-              this.isRefreshing = false;
-              this.accessToken = null;
-              this.refreshToken = null;
-              return Promise.reject(refreshErr);
-            }
-          }
-
-          return new Promise((resolve) => {
-            this._subscribeTokenRefresh((token) => {
-              originalRequest.headers.Authorization = `Bearer ${token}`;
-              resolve(this.http(originalRequest));
-            });
-          });
+          return Promise.reject(error);
         }
-        return Promise.reject(error);
+
+        originalRequest._retry = true;
+        try {
+          const tokens = await this._refreshOnce();
+          originalRequest.headers = originalRequest.headers || {};
+          originalRequest.headers.Authorization = `Bearer ${tokens.accessToken}`;
+          return this.http(originalRequest);
+        } catch (refreshErr) {
+          this.accessToken = null;
+          this.refreshToken = null;
+          return Promise.reject(refreshErr);
+        }
       }
     );
   }
 
-  _subscribeTokenRefresh(cb) {
-    this.refreshSubscribers.push(cb);
-  }
-
-  _onTokenRefreshed(token) {
-    this.refreshSubscribers.forEach((cb) => cb(token));
-    this.refreshSubscribers = [];
+  /** Uma renovação por vez: chamadas que recebem 401 juntas esperam a mesma promessa. */
+  _refreshOnce() {
+    if (!this.refreshPromise) {
+      this.refreshPromise = this.refreshTokens().finally(() => {
+        this.refreshPromise = null;
+      });
+    }
+    return this.refreshPromise;
   }
 
   async login() {
@@ -108,6 +102,7 @@ class PodEMaisApiClient {
         `${this.baseUrl}/auth/refresh`,
         {},
         {
+          timeout: 10000,
           headers: {
             Authorization: `Bearer ${this.refreshToken}`,
             Accept: 'application/json',
